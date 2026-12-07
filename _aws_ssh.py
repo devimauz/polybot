@@ -78,7 +78,8 @@ def connect():
         c = paramiko.SSHClient()
         c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
-            c.connect(h, username=user, pkey=load_key(), timeout=15,
+            c.connect(h, username=user, pkey=load_key(), timeout=60,
+                      banner_timeout=120, auth_timeout=120,
                       allow_agent=False, look_for_keys=False)
             return c
         except Exception as e:

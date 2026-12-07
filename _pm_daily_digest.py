@@ -2,7 +2,7 @@
 """Aggregate last-24h settle rows from pm-latency-bot logs on the VPS."""
 import json, glob, sys, os, collections
 
-LOGDIR = "/root/poly/latencylog"
+LOGDIR = os.path.expanduser("~/poly/latencylog")
 now = int(sys.argv[1]) if len(sys.argv) > 1 else 0
 if not now:
     now = 1794267623  # fallback; primary set by caller

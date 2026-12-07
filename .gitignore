@@ -26,3 +26,6 @@ pricelog_bot/snapshots.pkl
 backups/
 *.pkl
 *.tgz
+
+# pulled log archives (multi-GB)
+logs_pulled/
