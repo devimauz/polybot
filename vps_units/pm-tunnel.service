@@ -1,0 +1,12 @@
+[Unit]
+Description=Cloudflare quick tunnel for pm dashboard
+After=pm-dashboard.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
