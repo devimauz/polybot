@@ -18,6 +18,7 @@ LOGDIR = os.path.expanduser("~/poly/latencylog")
 AMS_SERIES = os.path.expanduser("~/poly/ams_series.json")
 AMS_SLIP = os.path.expanduser("~/poly/ams_slip.json")
 AMS_BANDS = os.path.expanduser("~/poly/ams_bands.json")
+AMS_DAILY = os.path.expanduser("~/poly/ams_daily.json")
 TOKEN = os.environ.get("DASH_TOKEN", "")
 PORT = int(os.environ.get("DASH_PORT", "8080"))
 AWS_ERA = 1796612067
@@ -150,6 +151,21 @@ def build():
             bb[key]["n"] += 1
             bb[key]["pnl"] = round(bb[key]["pnl"] + p, 2)
         bandsets[rng] = bb
+    # daily P&L calendar: AMS history + AWS live (UTC days)
+    daily = {}
+    try:
+        daily.update(json.load(open(AMS_DAILY)))
+    except Exception:
+        pass
+    aws_daily = {}
+    for ws in settled:
+        d = time.strftime("%Y-%m-%d", time.gmtime(ws))
+        v = aws_daily.setdefault(d, [0.0, 0])
+        v[0] += setw[ws].get("pnl", 0)
+        v[1] += 1
+    for d, v in aws_daily.items():
+        daily[d] = ([round(daily[d][0] + v[0], 2), daily[d][1] + v[1]]
+                    if d in daily else [round(v[0], 2), v[1]])
     # equity: AMS static + AWS live
     eq = []
     try:
@@ -179,7 +195,7 @@ def build():
                   "d24_win": round(100 * wins24 / len(n24), 1) if n24 else 0,
                   "streak_w": st_w, "streak_l": st_l,
                   "open": len(open_rows), "hb40": hb, "skip": skips},
-        "open": open_rows, "last": last, "bands": bandsets,
+        "open": open_rows, "last": last, "bands": bandsets, "daily": daily,
         "equity": eq, "slip": slip_series(orders, setw),
     }
 
@@ -237,6 +253,12 @@ h1 b{color:var(--grn)}.sub{color:var(--mut);font-size:11px}
 .card h2{font-size:12px;color:var(--mut);margin:0 0 8px;text-transform:uppercase;letter-spacing:.8px}
 .br{background:#1a1f2b;border:1px solid #2a3140;color:var(--mut);border-radius:6px;font-size:10px;padding:1px 8px;cursor:pointer;font-weight:700;margin-left:4px;text-transform:none}
 .br.on{color:var(--tx);border-color:var(--grn)}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal .wd{color:var(--mut);font-size:9px;text-align:center;text-transform:uppercase;letter-spacing:.5px}
+.day{border:1px solid #232936;border-radius:6px;min-height:46px;padding:2px 5px;font-size:11px;background:#12151d}
+.day .dn{color:#5a6172;font-size:9px}
+.day .dp{font-weight:700;margin-top:5px;font-size:11.5px}
+.day.today{border-color:var(--blu)}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{color:var(--mut);text-align:left;font-weight:400;padding:3px 6px;border-bottom:1px solid #232936}
 td{padding:4px 6px;border-bottom:1px solid #1a1f2b}
@@ -250,6 +272,7 @@ canvas{max-height:none}.chartbox{position:relative;height:270px}#foot{color:var(
 <div class="card"><h2>Equity — AMS era + AWS era (lifetime, $5 tickets)</h2><div class="chartbox"><canvas id="eqc"></canvas></div></div>
 <div class="card"><h2>Slip ladder — every fill forced to pay 1/2/3/4¢ (fees incl)</h2><div class="chartbox"><canvas id="slc"></canvas></div></div>
 <div class="card"><h2>Net per entry band — <span id="brtxt">last 24h</span><span style="float:right"><button class="br on" data-r="24h">24h</button><button class="br" data-r="1w">1w</button><button class="br" data-r="1m">1m</button></span></h2><div class="chartbox"><canvas id="bdc"></canvas></div></div>
+<div class="card"><h2><b style="color:var(--tx)">Daily P&amp;L calendar</b><span style="float:right"><button class="br" id="cp">‹</button><span class="br" id="cmt" style="cursor:default"></span><button class="br" id="cn">›</button></span></h2><div class="cal" id="cal"></div></div>
 </div><div>
 <div class="card"><h2>Open trades (unsettled)</h2><table id="opt"></table></div>
 <div class="card"><h2>Last trades</h2><table id="lt"></table></div>
@@ -293,12 +316,36 @@ function draw(d){
  const labs=d.slip[0].pts.map(p=>new Date(p[0]*1000).toISOString().slice(5,10));
  mk("slc",d.slip.map((s,i)=>({label:s.slip+"¢ → "+usd(s.final),borderColor:C[i],pointRadius:0,borderWidth:1.5,data:s.pts.map(p=>p[1])})),labs);
  drawBands(d);
+ renderCal(d);
 }
+let CY,CM;{const n=new Date();CY=n.getUTCFullYear();CM=n.getUTCMonth();}
+const MN=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function renderCal(d){
+ const days=d.daily||{},el=$("cal");
+ const off=(new Date(Date.UTC(CY,CM,1)).getUTCDay()+6)%7,dim=new Date(Date.UTC(CY,CM+1,0)).getUTCDate();
+ let mx=1,tot=0,up=0,dn=0;
+ for(const k in days){const t=k.split("-");if(+t[0]==CY&&+t[1]==CM+1){mx=Math.max(mx,Math.abs(days[k][0]));tot+=days[k][0];if(days[k][0]>0)up++;else if(days[k][0]<0)dn++;}}
+ let h=["Mo","Tu","We","Th","Fr","Sa","Su"].map(w=>`<div class="wd">${w}</div>`).join("");
+ for(let i=0;i<off;i++)h+='<div class="day" style="opacity:.22"></div>';
+ const todayS=new Date().toISOString().slice(0,10);
+ for(let dd=1;dd<=dim;dd++){
+  const key=`${CY}-${String(CM+1).padStart(2,"0")}-${String(dd).padStart(2,"0")}`,v=days[key];
+  let bg="",col="",txt="";
+  if(v){const a=(0.12+0.55*Math.abs(v[0])/mx).toFixed(2);
+   bg=v[0]>=0?`background:rgba(61,220,151,${a})`:`background:rgba(255,93,93,${a})`;
+   col=v[0]>=0?"var(--grn)":"var(--red)";
+   txt=Math.abs(v[0])>=1000?(v[0]/1000).toFixed(1)+"k":(v[0]>0?"+":"")+v[0].toFixed(0);}
+  h+=`<div class="day${key==todayS?" today":""}" style="${bg}" title="${key}: ${v?"$"+v[0].toFixed(2)+", "+v[1]+" windows":"no trades"}"><div class="dn">${dd}</div><div class="dp" style="color:${col}">${txt}</div></div>`;}
+ el.innerHTML=h;
+ $("cmt").textContent=MN[CM]+" "+CY+" · "+usd(tot)+" · "+up+"↑ "+dn+"↓";
+}
+$("cp").onclick=()=>{if(--CM<0){CM=11;CY--}if(LAST)renderCal(LAST)};
+$("cn").onclick=()=>{if(++CM>11){CM=0;CY++}if(LAST)renderCal(LAST)};
 let BR="24h",LAST=null;
 function drawBands(d){LAST=d;const b=d.bands[BR],bk=Object.keys(b);
  if(window.bdcw)window.bdcw.destroy();
  window.bdcw=new Chart($("bdc"),{type:"bar",data:{labels:bk,datasets:[{label:"net $",data:bk.map(k=>b[k].pnl),backgroundColor:bk.map(k=>b[k].pnl>=0?"#3ddc97":"#ff5d5d")},{label:"trades",data:bk.map(k=>b[k].n),backgroundColor:"#2a3140",yAxisID:"y1"}]},options:{animation:false,maintainAspectRatio:false,plugins:{legend:{labels:{color:"#8b93a5",boxWidth:10,font:{size:10}}}},scales:{x:{ticks:{color:"#8b93a5",font:{size:9}},grid:{display:false}},y:{ticks:{color:"#8b93a5",font:{size:10}},grid:{color:"#1a1f2b"}},y1:{position:"right",ticks:{color:"#5a6172",font:{size:9}},grid:{display:false}}}}});}
-document.querySelectorAll(".br").forEach(x=>x.onclick=()=>{BR=x.dataset.r;document.querySelectorAll(".br").forEach(y=>y.classList.toggle("on",y==x));$("brtxt").textContent=BR=="24h"?"last 24h":BR=="1w"?"last week":"last month";if(LAST)drawBands(LAST)});
+document.querySelectorAll(".br[data-r]").forEach(x=>x.onclick=()=>{BR=x.dataset.r;document.querySelectorAll(".br[data-r]").forEach(y=>y.classList.toggle("on",y==x));$("brtxt").textContent=BR=="24h"?"last 24h":BR=="1w"?"last week":"last month";if(LAST)drawBands(LAST)});
 async function tick(){try{const r=await fetch("/api/data"+(Q?Q+"&":"?")+"x=1");const d=await r.json();if(d.error){$("foot").textContent="ERR "+d.error;return}render(d)}catch(e){$("foot").textContent="fetch failed: "+e}}
 tick();setInterval(tick,15000);
 </script></body></html>"""
