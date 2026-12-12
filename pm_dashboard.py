@@ -17,6 +17,7 @@ from urllib.parse import urlparse, parse_qs
 LOGDIR = os.path.expanduser("~/poly/latencylog")
 AMS_SERIES = os.path.expanduser("~/poly/ams_series.json")
 AMS_SLIP = os.path.expanduser("~/poly/ams_slip.json")
+AMS_BANDS = os.path.expanduser("~/poly/ams_bands.json")
 TOKEN = os.environ.get("DASH_TOKEN", "")
 PORT = int(os.environ.get("DASH_PORT", "8080"))
 AWS_ERA = 1796612067
@@ -127,21 +128,28 @@ def build():
         w = setw[ws]
         last.append({"ws": ws, "side": w.get("winner"), "ask": o.get("ask"),
                      "pnl": round(w.get("pnl", 0), 2)})
-    # bands 24h
-    bands = collections.OrderedDict()
-    for i in range(10):
-        bands["%.1f-%.1f" % (0.1 * i, 0.1 * (i + 1))] = {"n": 0, "pnl": 0.0}
-    for ws in h24:
-        o = orders.get(ws, [{}])[0]
-        a = o.get("ask")
-        if a is None:
-            continue
-        i = min(int(a * 10), 9)
-        if i == 0 and a < 0.1:
-            i = 0
-        key = "%.1f-%.1f" % (0.1 * i, 0.1 * (i + 1))
-        bands[key]["n"] += 1
-        bands[key]["pnl"] = round(bands[key]["pnl"] + setw[ws].get("pnl", 0), 2)
+    # bands: net per entry band over 24h / 1w / 1m (AMS history + AWS live)
+    win_rows = []
+    try:
+        win_rows += [(r[0], r[1], r[2]) for r in json.load(open(AMS_BANDS))]
+    except Exception:
+        pass
+    for ws in settled:
+        a = orders.get(ws, [{}])[0].get("ask")
+        win_rows.append((ws, a, setw[ws].get("pnl", 0)))
+    bandsets = {}
+    for rng, secs in (("24h", 86400), ("1w", 604800), ("1m", 2592000)):
+        bb = collections.OrderedDict()
+        for i in range(10):
+            bb["%.1f-%.1f" % (0.1 * i, 0.1 * (i + 1))] = {"n": 0, "pnl": 0.0}
+        for ws, a, p in win_rows:
+            if a is None or now - ws > secs:
+                continue
+            key = "%.1f-%.1f" % (0.1 * min(int(a * 10), 9),
+                                 0.1 * min(int(a * 10), 9) + 0.1)
+            bb[key]["n"] += 1
+            bb[key]["pnl"] = round(bb[key]["pnl"] + p, 2)
+        bandsets[rng] = bb
     # equity: AMS static + AWS live
     eq = []
     try:
@@ -171,7 +179,7 @@ def build():
                   "d24_win": round(100 * wins24 / len(n24), 1) if n24 else 0,
                   "streak_w": st_w, "streak_l": st_l,
                   "open": len(open_rows), "hb40": hb, "skip": skips},
-        "open": open_rows, "last": last, "bands": bands,
+        "open": open_rows, "last": last, "bands": bandsets,
         "equity": eq, "slip": slip_series(orders, setw),
     }
 
@@ -227,6 +235,8 @@ h1 b{color:var(--grn)}.sub{color:var(--mut);font-size:11px}
 @media(max-width:900px){.cols{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid #232936;border-radius:10px;padding:12px;margin-bottom:12px}
 .card h2{font-size:12px;color:var(--mut);margin:0 0 8px;text-transform:uppercase;letter-spacing:.8px}
+.br{background:#1a1f2b;border:1px solid #2a3140;color:var(--mut);border-radius:6px;font-size:10px;padding:1px 8px;cursor:pointer;font-weight:700;margin-left:4px;text-transform:none}
+.br.on{color:var(--tx);border-color:var(--grn)}
 table{width:100%;border-collapse:collapse;font-size:12.5px}
 th{color:var(--mut);text-align:left;font-weight:400;padding:3px 6px;border-bottom:1px solid #232936}
 td{padding:4px 6px;border-bottom:1px solid #1a1f2b}
@@ -239,7 +249,7 @@ canvas{max-height:none}.chartbox{position:relative;height:270px}#foot{color:var(
 <div class="cols"><div>
 <div class="card"><h2>Equity — AMS era + AWS era (lifetime, $5 tickets)</h2><div class="chartbox"><canvas id="eqc"></canvas></div></div>
 <div class="card"><h2>Slip ladder — every fill forced to pay 1/2/3/4¢ (fees incl)</h2><div class="chartbox"><canvas id="slc"></canvas></div></div>
-<div class="card"><h2>Net per entry band — last 24h</h2><div class="chartbox"><canvas id="bdc"></canvas></div></div>
+<div class="card"><h2>Net per entry band — <span id="brtxt">last 24h</span><span style="float:right"><button class="br on" data-r="24h">24h</button><button class="br" data-r="1w">1w</button><button class="br" data-r="1m">1m</button></span></h2><div class="chartbox"><canvas id="bdc"></canvas></div></div>
 </div><div>
 <div class="card"><h2>Open trades (unsettled)</h2><table id="opt"></table></div>
 <div class="card"><h2>Last trades</h2><table id="lt"></table></div>
@@ -282,10 +292,13 @@ function draw(d){
  mk("eqc",[{label:"equity",borderColor:"#3ddc97",backgroundColor:"rgba(61,220,151,.08)",fill:true,pointRadius:0,borderWidth:1.5,data:d.equity.map(p=>p[1])}],d.equity.map(p=>new Date(p[0]*1000).toISOString().slice(5,10)));
  const labs=d.slip[0].pts.map(p=>new Date(p[0]*1000).toISOString().slice(5,10));
  mk("slc",d.slip.map((s,i)=>({label:s.slip+"¢ → "+usd(s.final),borderColor:C[i],pointRadius:0,borderWidth:1.5,data:s.pts.map(p=>p[1])})),labs);
- const bk=Object.keys(d.bands);
- if(window.bdcw)window.bdcw.destroy();
- window.bdcw=new Chart($("bdc"),{type:"bar",data:{labels:bk,datasets:[{label:"net $",data:bk.map(k=>d.bands[k].pnl),backgroundColor:bk.map(k=>d.bands[k].pnl>=0?"#3ddc97":"#ff5d5d")},{label:"trades",data:bk.map(k=>d.bands[k].n),backgroundColor:"#2a3140",yAxisID:"y1"}]},options:{animation:false,maintainAspectRatio:false,plugins:{legend:{labels:{color:"#8b93a5",boxWidth:10,font:{size:10}}}},scales:{x:{ticks:{color:"#8b93a5",font:{size:9}},grid:{display:false}},y:{ticks:{color:"#8b93a5",font:{size:10}},grid:{color:"#1a1f2b"}},y1:{position:"right",ticks:{color:"#5a6172",font:{size:9}},grid:{display:false}}}}});
+ drawBands(d);
 }
+let BR="24h",LAST=null;
+function drawBands(d){LAST=d;const b=d.bands[BR],bk=Object.keys(b);
+ if(window.bdcw)window.bdcw.destroy();
+ window.bdcw=new Chart($("bdc"),{type:"bar",data:{labels:bk,datasets:[{label:"net $",data:bk.map(k=>b[k].pnl),backgroundColor:bk.map(k=>b[k].pnl>=0?"#3ddc97":"#ff5d5d")},{label:"trades",data:bk.map(k=>b[k].n),backgroundColor:"#2a3140",yAxisID:"y1"}]},options:{animation:false,maintainAspectRatio:false,plugins:{legend:{labels:{color:"#8b93a5",boxWidth:10,font:{size:10}}}},scales:{x:{ticks:{color:"#8b93a5",font:{size:9}},grid:{display:false}},y:{ticks:{color:"#8b93a5",font:{size:10}},grid:{color:"#1a1f2b"}},y1:{position:"right",ticks:{color:"#5a6172",font:{size:9}},grid:{display:false}}}}});}
+document.querySelectorAll(".br").forEach(x=>x.onclick=()=>{BR=x.dataset.r;document.querySelectorAll(".br").forEach(y=>y.classList.toggle("on",y==x));$("brtxt").textContent=BR=="24h"?"last 24h":BR=="1w"?"last week":"last month";if(LAST)drawBands(LAST)});
 async function tick(){try{const r=await fetch("/api/data"+(Q?Q+"&":"?")+"x=1");const d=await r.json();if(d.error){$("foot").textContent="ERR "+d.error;return}render(d)}catch(e){$("foot").textContent="fetch failed: "+e}}
 tick();setInterval(tick,15000);
 </script></body></html>"""
