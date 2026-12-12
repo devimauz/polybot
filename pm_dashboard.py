@@ -16,6 +16,7 @@ from urllib.parse import urlparse, parse_qs
 
 LOGDIR = os.path.expanduser("~/poly/latencylog")
 AMS_SERIES = os.path.expanduser("~/poly/ams_series.json")
+AMS_SLIP = os.path.expanduser("~/poly/ams_slip.json")
 TOKEN = os.environ.get("DASH_TOKEN", "")
 PORT = int(os.environ.get("DASH_PORT", "8080"))
 AWS_ERA = 1796612067
@@ -73,6 +74,19 @@ def slip_series(orders, setw):
         step = max(1, len(arr) // 400)
         out.append({"slip": int(s * 100), "final": round(c2[i], 0),
                     "pts": arr[::step][-400:]})
+    # stitch AMS-era history (dead VPS, logs shipped as ams_slip.json)
+    try:
+        with open(AMS_SLIP) as fh:
+            ams = json.load(fh)
+        for i, s in enumerate(slips):
+            a = ams[i]
+            merged_pts = [list(p) for p in a["pts"]] + \
+                [[t, round(a["final"] + v, 1)] for t, v in out[i]["pts"]]
+            out[i] = {"slip": int(s * 100),
+                      "final": round(a["final"] + out[i]["final"], 0),
+                      "pts": merged_pts}
+    except Exception:
+        pass
     return out
 
 def build():
